@@ -103,6 +103,7 @@ export default function Home() {
   const [visibleMonth, setVisibleMonth] = useState("2026-12");
   const [minimumBookingTime, setMinimumBookingTime] = useState<number | null>(null);
   const [confirmed, setConfirmed] = useState(false);
+  const [privacyAccepted, setPrivacyAccepted] = useState(false);
 
   useEffect(() => {
     async function loadServices() {
@@ -441,6 +442,11 @@ export default function Home() {
   }
 
   async function confirmBooking() {
+    if (!privacyAccepted) {
+      window.alert("Prima di procedere, prendi visione dell'informativa Privacy.");
+      return;
+    }
+
     if (
       !selectedService ||
       !selectedStaff ||
@@ -532,8 +538,8 @@ export default function Home() {
   }
 
   return (
-    <main className="min-h-screen bg-gradient-to-b from-sky-50 via-white to-blue-50 px-4 py-8 text-slate-900 sm:px-5 sm:py-12">
-      <div className="mx-auto max-w-2xl rounded-3xl border border-sky-100 bg-white/80 p-5 shadow-xl shadow-sky-100/60 backdrop-blur sm:p-8">
+    <main className="w-full bg-gradient-to-b from-sky-50 via-white to-blue-50 px-2 py-3 text-slate-900 sm:px-4 sm:py-5">
+      <div className="mx-auto w-full max-w-3xl rounded-2xl border border-sky-100 bg-white/90 p-3 shadow-lg shadow-sky-100/40 sm:p-6">
 
         <header className="mb-10 text-center">
 
@@ -924,7 +930,30 @@ export default function Home() {
               </div>
             </div>
 
-            <p className="mt-5 text-xs leading-relaxed text-slate-500">
+            <div className="mt-5 rounded-xl border border-sky-100 bg-sky-50 p-4">
+              <label className="flex items-start gap-3 text-sm text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={privacyAccepted}
+                  onChange={(e) => setPrivacyAccepted(e.target.checked)}
+                  className="mt-1 h-4 w-4 accent-sky-800"
+                />
+                <span>
+                  Dichiaro di aver preso visione{" "}
+                  <a
+                    href="https://otticasorcetti.it/privacy-e-cookie-policy"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-sky-800 underline"
+                  >
+                    dell'informativa Privacy
+                  </a>
+                  {" "}relativa alla gestione della prenotazione.
+                </span>
+              </label>
+            </div>
+
+            <p className="mt-4 text-xs leading-relaxed text-slate-500">
               Confermando, la prenotazione verrà registrata nel gestionale.
             </p>
           </section>
@@ -954,7 +983,8 @@ export default function Home() {
             <button
               type="button"
               onClick={confirmBooking}
-              className="flex-1 rounded-xl bg-sky-800 px-5 py-4 text-sm font-medium text-white shadow-md shadow-sky-200 transition hover:bg-sky-900"
+              disabled={!privacyAccepted}
+              className="flex-1 rounded-xl bg-sky-800 px-5 py-4 text-sm font-medium text-white shadow-md shadow-sky-200 transition hover:bg-sky-900 disabled:cursor-not-allowed disabled:bg-sky-300 disabled:shadow-none"
             >
               Conferma prenotazione
             </button>
