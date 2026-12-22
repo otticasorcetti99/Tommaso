@@ -679,7 +679,7 @@ async function saveNewAppointment() {
   setNewAppointmentSaving(true);
   setNewAppointmentMessage("");
 
-  const { error } = await supabase.rpc("create_booking", {
+  const { error } = await supabase.rpc("create_admin_booking", {
     p_first_name: newFirstName.trim(),
     p_last_name: newLastName.trim(),
     p_phone: newPhone.trim(),
@@ -727,7 +727,7 @@ async function cancelAppointment() {
     .from("appointments")
     .update({ status: "cancelled" })
     .eq("id", selectedAppointment.id)
-    .eq("status", "booked");
+    .in("status", ["pending", "booked"]);
 
   if (error) {
     console.error("Errore annullamento:", error.message);
@@ -1191,7 +1191,8 @@ async function deleteCustomerPurchase(purchaseId: string) {
       className="rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm"
     >
       <option value="all">Tutte le prenotazioni</option>
-      <option value="booked">Prenotate</option>
+      <option value="pending">In attesa di conferma</option>
+      <option value="booked">Confermati</option>
       <option value="completed">Completate</option>
       <option value="cancelled">Annullate</option>
       <option value="no_show">Cliente non presentato</option>
@@ -1310,9 +1311,17 @@ async function deleteCustomerPurchase(purchaseId: string) {
         setSelectedAppointment(appointment)
       }
       className={`w-full rounded-md p-1.5 text-left text-xs transition ${
-        appointment.status === "cancelled"
-          ? "bg-neutral-100 text-neutral-500 line-through decoration-black decoration-2"
-          : "bg-neutral-100 hover:bg-neutral-200"
+        appointment.status === "pending"
+          ? "bg-amber-100 text-amber-800 hover:bg-amber-200"
+          : appointment.status === "booked"
+            ? "bg-green-100 text-green-800 hover:bg-green-200"
+            : appointment.status === "completed"
+              ? "bg-blue-100 text-blue-800 hover:bg-blue-200"
+              : appointment.status === "no_show"
+                ? "bg-red-100 text-red-800 hover:bg-red-200"
+                : appointment.status === "cancelled"
+                  ? "bg-neutral-100 text-neutral-500"
+                  : "bg-neutral-100 text-neutral-700 hover:bg-neutral-200"
       }`}
     >
       <div className="font-semibold">
@@ -1737,15 +1746,17 @@ async function deleteCustomerPurchase(purchaseId: string) {
 
                   <td className="px-4 py-4">
                     <span className="rounded-full bg-neutral-100 px-3 py-1 text-xs font-medium">
-                      {appointment.status === "booked"
-                        ? "Prenotata"
-                        : appointment.status === "completed"
-                          ? "Completata"
-                          : appointment.status === "cancelled"
-                            ? "Annullata"
-                            : appointment.status === "no_show"
-                              ? "Non presentato"
-                              : appointment.status}
+                      {appointment.status === "pending"
+                        ? "In attesa di conferma"
+                        : appointment.status === "booked"
+                          ? "Confermato"
+                          : appointment.status === "completed"
+                            ? "Completata"
+                            : appointment.status === "cancelled"
+                              ? "Annullato"
+                              : appointment.status === "no_show"
+                                ? "Non presentato"
+                                : appointment.status}
                     </span>
                   </td>
                 </tr>
@@ -2421,16 +2432,29 @@ async function deleteCustomerPurchase(purchaseId: string) {
   </p>
 
   <p className="mt-1 font-medium">
-    {selectedAppointment.status === "booked"
-      ? "Prenotata / Confermata"
-      : selectedAppointment.status === "completed"
-        ? "Completata"
-        : selectedAppointment.status === "no_show"
-          ? "Cliente non presentato"
-          : selectedAppointment.status === "cancelled"
-            ? "Annullata"
-            : "Non specificato"}
+    {selectedAppointment.status === "pending"
+      ? "In attesa di conferma"
+      : selectedAppointment.status === "booked"
+        ? "Confermato"
+        : selectedAppointment.status === "completed"
+          ? "Completata"
+          : selectedAppointment.status === "no_show"
+            ? "Non presentato"
+            : selectedAppointment.status === "cancelled"
+              ? "Annullato"
+              : "Non specificato"}
   </p>
+
+  {selectedAppointment.status === "pending" && (
+    <button
+      type="button"
+      onClick={() => updateAppointmentStatus("booked")}
+      disabled={appointmentSaving}
+      className="mt-3 w-full rounded-lg bg-emerald-600 p-2.5 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+    >
+      Conferma prenotazione
+    </button>
+  )}
 
   {selectedAppointment.status === "booked" && (
     <div className="mt-3 space-y-2">
@@ -2457,24 +2481,24 @@ async function deleteCustomerPurchase(purchaseId: string) {
 
 
             {selectedAppointment.status === "booked" && (
-  <>
-    <button
-      type="button"
-      onClick={startEditingAppointment}
-      className="w-full rounded-lg bg-black p-3 font-medium text-white transition hover:bg-neutral-800"
-    >
-      Modifica prenotazione
-    </button>
+  <button
+    type="button"
+    onClick={startEditingAppointment}
+    className="w-full rounded-lg bg-black p-3 font-medium text-white transition hover:bg-neutral-800"
+  >
+    Modifica prenotazione
+  </button>
+)}
 
-    <button
-      type="button"
-      onClick={cancelAppointment}
-      disabled={appointmentSaving}
-      className="w-full rounded-lg border border-red-300 p-3 font-medium text-red-600 transition hover:bg-red-50 disabled:opacity-50"
-    >
-      Annulla prenotazione
-    </button>
-  </>
+{["pending", "booked"].includes(selectedAppointment.status) && (
+  <button
+    type="button"
+    onClick={cancelAppointment}
+    disabled={appointmentSaving}
+    className="w-full rounded-lg border border-red-300 p-3 font-medium text-red-600 transition hover:bg-red-50 disabled:opacity-50"
+  >
+    Annulla prenotazione
+  </button>
 )}
 
 <button
