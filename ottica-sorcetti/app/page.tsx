@@ -128,6 +128,7 @@ export default function Home() {
   const [privacyAccepted, setPrivacyAccepted] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState("");
+  const [showTurnstile, setShowTurnstile] = useState(false);
   const [turnstileReady, setTurnstileReady] = useState(false);
   const [turnstileError, setTurnstileError] = useState(false);
   const turnstileContainerRef = useRef<HTMLDivElement | null>(null);
@@ -161,7 +162,7 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    if (step !== 4 || !turnstileReady || !turnstileSiteKey || !window.turnstile) return;
+    if (step !== 4 || !showTurnstile || !turnstileReady || !turnstileSiteKey || !window.turnstile) return;
     if (!turnstileContainerRef.current || turnstileWidgetIdRef.current) return;
 
     const widgetId = window.turnstile.render(
@@ -173,6 +174,7 @@ export default function Home() {
         callback: (token: string) => {
           setTurnstileToken(token);
           setTurnstileError(false);
+          void confirmBooking(token);
         },
         "expired-callback": () => setTurnstileToken(""),
         "error-callback": () => {
@@ -190,7 +192,7 @@ export default function Home() {
       }
       setTurnstileToken("");
     };
-  }, [step, turnstileReady, turnstileSiteKey]);
+  }, [step, showTurnstile, turnstileReady, turnstileSiteKey]);
 
   useEffect(() => {
     async function loadServices() {
@@ -524,11 +526,12 @@ export default function Home() {
   }
 
   function goBack() {
+    setShowTurnstile(false);
     setStep((current) => Math.max(current - 1, 1));
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
-  async function confirmBooking() {
+  async function confirmBooking(verifiedToken?: string) {
     if (isSubmitting) return;
 
     if (!privacyAccepted) {
@@ -559,19 +562,21 @@ export default function Home() {
       return;
     }
 
+    const tokenToUse = verifiedToken || turnstileToken;
+
+    if (!tokenToUse) {
+      setShowTurnstile(true);
+      return;
+    }
+
     setIsSubmitting(true);
 
     try {
-      if (!turnstileToken) {
-        window.alert("Completa la verifica di sicurezza prima di confermare.");
-        return;
-      }
-
       const response = await fetch("/api/bookings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          turnstileToken,
+          turnstileToken: tokenToUse,
           p_first_name: firstName.trim(),
           p_last_name: lastName.trim(),
           p_phone: phone.trim(),
@@ -1043,17 +1048,20 @@ export default function Home() {
               </div>
             </div>
 
-            <div className="mt-5 rounded-xl border border-sky-100 bg-white p-4">
-              <p className="mb-3 text-sm font-medium text-slate-700">Verifica di sicurezza</p>
-              {turnstileSiteKey ? (
-                <div ref={turnstileContainerRef} />
-              ) : (
-                <p className="text-sm text-rose-600">Verifica di sicurezza non configurata.</p>
-              )}
-              {turnstileError && (
-                <p className="mt-2 text-sm text-rose-600">Verifica non riuscita. Ricarica la pagina e riprova.</p>
-              )}
-            </div>
+            {showTurnstile && (
+              <div className="mt-5 rounded-xl border border-sky-100 bg-white p-4">
+                <p className="mb-3 text-sm font-medium text-slate-700">Verifica di sicurezza</p>
+                {turnstileSiteKey ? (
+                  <div ref={turnstileContainerRef} />
+                ) : (
+                  <p className="text-sm text-rose-600">Verifica di sicurezza non configurata.</p>
+                )}
+                {turnstileError && (
+                  <p className="mt-2 text-sm text-rose-600">Verifica non riuscita. Ricarica la pagina e riprova.</p>
+                )}
+                <p className="mt-2 text-xs text-slate-500">Dopo la verifica, premi nuovamente “Conferma prenotazione”.</p>
+              </div>
+            )}
 
             <div className="mt-5 rounded-xl border border-sky-100 bg-sky-50 p-4">
               <label className="flex items-start gap-3 text-sm text-slate-700">
@@ -1107,8 +1115,8 @@ export default function Home() {
           ) : (
             <button
               type="button"
-              onClick={confirmBooking}
-              disabled={!privacyAccepted || isSubmitting || !turnstileToken}
+              onClick={() => confirmBooking()}
+              disabled={!privacyAccepted || isSubmitting}
               className="flex-1 rounded-xl bg-sky-800 px-5 py-4 text-sm font-medium text-white shadow-md shadow-sky-200 transition hover:bg-sky-900 disabled:cursor-not-allowed disabled:bg-sky-300 disabled:shadow-none"
             >
               {isSubmitting ? "Invio in corso..." : "Conferma prenotazione"}
