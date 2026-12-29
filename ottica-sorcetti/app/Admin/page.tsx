@@ -11,6 +11,12 @@ export default function AdminPage() {
   const [checking, setChecking] = useState(true);
   const [isAdmin, setIsAdmin] = useState(false);
   const [message, setMessage] = useState("");
+  const [mfaStep, setMfaStep] = useState<"login" | "enroll" | "verify">("login");
+  const [mfaFactorId, setMfaFactorId] = useState("");
+  const [mfaChallengeId, setMfaChallengeId] = useState("");
+  const [mfaQrCode, setMfaQrCode] = useState("");
+  const [mfaSecret, setMfaSecret] = useState("");
+  const [mfaCode, setMfaCode] = useState("");
 
   const [appointments, setAppointments] = useState<any[]>([]);
   const [selectedAppointment, setSelectedAppointment] = useState<any>(null);
@@ -179,30 +185,96 @@ const [editStaff, setEditStaff] = useState("");
     checkAdmin();
   }, []);
 
-  async function checkAdmin() {
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+  async function loadAdminData() {
+    setIsAdmin(true);
+    await loadAppointments();
+    await loadStaff();
+    await loadBookingServices();
+    await loadAbsences();
+    await loadSalesOverview();
+  }
 
-    if (user) {
-      const { data } = await supabase
-        .from("admin_users")
-        .select("user_id")
-        .eq("user_id", user.id)
-        .maybeSingle();
+  async function prepareMfaForCurrentSession() {
+    const { data: assurance, error: assuranceError } =
+      await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
 
-      setIsAdmin(!!data);
-
-      if (data) {
-        await loadAppointments();
-        await loadStaff();
-        await loadBookingServices();
-        await loadAbsences();
-        await loadSalesOverview();
-      }
+    if (assuranceError) {
+      setMessage("Impossibile verificare il livello di sicurezza. Accedi di nuovo.");
+      await supabase.auth.signOut();
+      setMfaStep("login");
+      return;
     }
 
-    setChecking(false);
+    const { data: factorsData, error: factorsError } =
+      await supabase.auth.mfa.listFactors();
+
+    if (factorsError) {
+      setMessage("Impossibile controllare Google Authenticator. Riprova.");
+      await supabase.auth.signOut();
+      setMfaStep("login");
+      return;
+    }
+
+    const verifiedTotp = (factorsData?.totp ?? []).find(
+      (factor: any) => factor.status === "verified"
+    );
+
+    if (!verifiedTotp) {
+      setMfaStep("enroll");
+      setMessage("Configura Google Authenticator per proteggere l'accesso al gestionale.");
+      return;
+    }
+
+    setMfaFactorId(verifiedTotp.id);
+
+    if (assurance.currentLevel === "aal2") {
+      setMfaStep("login");
+      setMessage("");
+      await loadAdminData();
+      return;
+    }
+
+    const { data: challengeData, error: challengeError } =
+      await supabase.auth.mfa.challenge({ factorId: verifiedTotp.id });
+
+    if (challengeError || !challengeData) {
+      setMessage("Non è stato possibile avviare la verifica. Riprova ad accedere.");
+      await supabase.auth.signOut();
+      setMfaStep("login");
+      return;
+    }
+
+    setMfaChallengeId(challengeData.id);
+    setMfaStep("verify");
+    setMessage("Inserisci il codice temporaneo mostrato da Google Authenticator.");
+  }
+
+  async function checkAdmin() {
+    try {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+
+      if (user) {
+        const { data, error } = await supabase
+          .from("admin_users")
+          .select("user_id")
+          .eq("user_id", user.id)
+          .maybeSingle();
+
+        if (error || !data) {
+          await supabase.auth.signOut();
+          setIsAdmin(false);
+        } else {
+          await prepareMfaForCurrentSession();
+        }
+      }
+    } catch (error) {
+      console.error("Errore controllo accesso amministratore:", error);
+      setMessage("Errore durante il controllo dell'accesso. Riprova.");
+    } finally {
+      setChecking(false);
+    }
   }
 
   async function loadAppointments() {
@@ -594,14 +666,78 @@ function getAppointmentsForDay(day: number) {
       return;
     }
 
-    setIsAdmin(true);
+    setLoading(false);
+    await prepareMfaForCurrentSession();
+  }
 
-    await loadAppointments();
-    await loadStaff();
-    await loadBookingServices();
-    await loadAbsences();
-    await loadSalesOverview();
+  async function startMfaEnrollment() {
+    setLoading(true);
+    setMessage("");
 
+    const { data, error } = await supabase.auth.mfa.enroll({
+      factorType: "totp",
+      friendlyName: "Google Authenticator - Ottica Sorcetti",
+    });
+
+    if (error || !data) {
+      setMessage(error?.message || "Non è stato possibile generare il QR code.");
+      setLoading(false);
+      return;
+    }
+
+    setMfaFactorId(data.id);
+    setMfaQrCode(data.totp.qr_code);
+    setMfaSecret(data.totp.secret);
+    setMfaStep("enroll");
+    setMessage("Scansiona il QR code con Google Authenticator, poi inserisci il codice generato.");
+    setLoading(false);
+  }
+
+  async function verifyMfaCode() {
+    const code = mfaCode.replace(/\s/g, "");
+    if (!/^\d{6}$/.test(code) || !mfaFactorId) {
+      setMessage("Inserisci il codice a 6 cifre mostrato da Google Authenticator.");
+      return;
+    }
+
+    setLoading(true);
+    setMessage("");
+
+    let challengeId = mfaChallengeId;
+    if (!challengeId) {
+      const { data: challengeData, error: challengeError } =
+        await supabase.auth.mfa.challenge({ factorId: mfaFactorId });
+
+      if (challengeError || !challengeData) {
+        setMessage(challengeError?.message || "Impossibile avviare la verifica.");
+        setLoading(false);
+        return;
+      }
+      challengeId = challengeData.id;
+      setMfaChallengeId(challengeId);
+    }
+
+    const { error: verifyError } = await supabase.auth.mfa.verify({
+      factorId: mfaFactorId,
+      challengeId,
+      code,
+    });
+
+    if (verifyError) {
+      setMessage("Codice non valido o scaduto. Controlla l'app e riprova.");
+      setMfaChallengeId("");
+      setMfaCode("");
+      setLoading(false);
+      return;
+    }
+
+    setMfaCode("");
+    setMfaChallengeId("");
+    setMfaQrCode("");
+    setMfaSecret("");
+    setMfaStep("login");
+    setMessage("");
+    await loadAdminData();
     setLoading(false);
   }
 
@@ -611,6 +747,12 @@ function getAppointmentsForDay(day: number) {
     setEmail("");
     setPassword("");
     setSelectedAppointment(null);
+    setMfaStep("login");
+    setMfaFactorId("");
+    setMfaChallengeId("");
+    setMfaQrCode("");
+    setMfaSecret("");
+    setMfaCode("");
   }
 
   async function saveAppointmentChanges() {
@@ -2515,6 +2657,84 @@ async function deleteCustomerPurchase(purchaseId: string) {
   </div>
 )}
 
+        </div>
+      </main>
+    );
+  }
+
+  if (mfaStep === "enroll" || mfaStep === "verify") {
+    return (
+      <main className="min-h-screen bg-white px-6 py-12 text-black">
+        <div className="mx-auto mt-12 max-w-md">
+          <h1 className="text-center text-3xl font-semibold">Ottica Sorcetti</h1>
+          <p className="mt-3 text-center text-sm text-neutral-500">Verifica in due passaggi</p>
+
+          {mfaStep === "enroll" && (
+            <div className="mt-8 space-y-4">
+              <h2 className="text-lg font-semibold">Configura Google Authenticator</h2>
+              <p className="text-sm text-neutral-600">
+                {mfaQrCode
+                  ? "Apri Google Authenticator su iPhone, premi Aggiungi codice e scansiona questo QR code."
+                  : "Per proteggere il gestionale, devi associare Google Authenticator al tuo account."}
+              </p>
+
+              {mfaQrCode ? (
+                <>
+                  <div className="flex justify-center rounded-xl border border-neutral-200 p-4">
+                    <img src={mfaQrCode} alt="QR code per Google Authenticator" className="h-56 w-56" />
+                  </div>
+                  <p className="text-xs text-neutral-500">
+                    Se non riesci a scansionarlo, puoi inserire manualmente questa chiave nell'app:
+                  </p>
+                  <p className="break-all rounded-lg bg-neutral-100 p-3 font-mono text-sm">{mfaSecret}</p>
+                  <label className="block text-sm font-medium" htmlFor="mfa-code-enroll">Codice a 6 cifre</label>
+                  <input
+                    id="mfa-code-enroll"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    value={mfaCode}
+                    onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    className="w-full rounded-lg border border-neutral-300 p-3 text-center text-xl tracking-[0.3em]"
+                    placeholder="000000"
+                  />
+                  <button type="button" onClick={verifyMfaCode} disabled={loading || mfaCode.length !== 6} className="w-full rounded-lg bg-black p-3 font-medium text-white disabled:opacity-50">
+                    {loading ? "Verifica in corso..." : "Attiva Google Authenticator"}
+                  </button>
+                </>
+              ) : (
+                <button type="button" onClick={startMfaEnrollment} disabled={loading} className="w-full rounded-lg bg-black p-3 font-medium text-white disabled:opacity-50">
+                  {loading ? "Generazione QR code..." : "Genera QR code"}
+                </button>
+              )}
+            </div>
+          )}
+
+          {mfaStep === "verify" && (
+            <div className="mt-8 space-y-4">
+              <h2 className="text-lg font-semibold">Conferma accesso</h2>
+              <p className="text-sm text-neutral-600">Apri Google Authenticator e inserisci il codice a 6 cifre associato a Ottica Sorcetti.</p>
+              <input
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={6}
+                value={mfaCode}
+                onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                className="w-full rounded-lg border border-neutral-300 p-3 text-center text-xl tracking-[0.3em]"
+                placeholder="000000"
+              />
+              <button type="button" onClick={verifyMfaCode} disabled={loading || mfaCode.length !== 6} className="w-full rounded-lg bg-black p-3 font-medium text-white disabled:opacity-50">
+                {loading ? "Verifica in corso..." : "Verifica e accedi"}
+              </button>
+            </div>
+          )}
+
+          {message && <p className="mt-4 text-sm text-red-600">{message}</p>}
+          <button type="button" onClick={handleLogout} className="mt-5 w-full rounded-lg border border-neutral-300 p-3 text-sm font-medium hover:bg-neutral-100">
+            Esci
+          </button>
         </div>
       </main>
     );
