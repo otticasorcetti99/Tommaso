@@ -1,8 +1,30 @@
 
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { supabase } from "../utils/supabase";
+
+type TurnstileApi = {
+  render: (
+    container: HTMLElement,
+    options: {
+      sitekey: string;
+      callback: (token: string) => void;
+      "expired-callback"?: () => void;
+      "error-callback"?: () => void;
+      theme?: "light" | "dark" | "auto";
+      action?: string;
+    }
+  ) => string;
+  reset: (widgetId?: string) => void;
+  remove: (widgetId: string) => void;
+};
+
+declare global {
+  interface Window {
+    turnstile?: TurnstileApi;
+  }
+}
 
 const monthNames = [
   "Gennaio", "Febbraio", "Marzo", "Aprile",
@@ -104,6 +126,71 @@ export default function Home() {
   const [minimumBookingTime, setMinimumBookingTime] = useState<number | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [privacyAccepted, setPrivacyAccepted] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState("");
+  const [turnstileReady, setTurnstileReady] = useState(false);
+  const [turnstileError, setTurnstileError] = useState(false);
+  const turnstileContainerRef = useRef<HTMLDivElement | null>(null);
+  const turnstileWidgetIdRef = useRef<string | null>(null);
+  const turnstileSiteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY;
+
+  useEffect(() => {
+    const existingScript = document.querySelector<HTMLScriptElement>(
+      'script[data-turnstile-script="true"]'
+    );
+
+    if (window.turnstile) {
+      setTurnstileReady(true);
+      return;
+    }
+
+    if (existingScript) {
+      existingScript.addEventListener("load", () => setTurnstileReady(true), { once: true });
+      existingScript.addEventListener("error", () => setTurnstileError(true), { once: true });
+      return;
+    }
+
+    const script = document.createElement("script");
+    script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+    script.async = true;
+    script.defer = true;
+    script.dataset.turnstileScript = "true";
+    script.onload = () => setTurnstileReady(true);
+    script.onerror = () => setTurnstileError(true);
+    document.head.appendChild(script);
+  }, []);
+
+  useEffect(() => {
+    if (step !== 4 || !turnstileReady || !turnstileSiteKey || !window.turnstile) return;
+    if (!turnstileContainerRef.current || turnstileWidgetIdRef.current) return;
+
+    const widgetId = window.turnstile.render(
+      turnstileContainerRef.current,
+      {
+        sitekey: turnstileSiteKey,
+        action: "booking",
+        theme: "light",
+        callback: (token: string) => {
+          setTurnstileToken(token);
+          setTurnstileError(false);
+        },
+        "expired-callback": () => setTurnstileToken(""),
+        "error-callback": () => {
+          setTurnstileToken("");
+          setTurnstileError(true);
+        },
+      }
+    );
+    turnstileWidgetIdRef.current = widgetId;
+
+    return () => {
+      if (window.turnstile) window.turnstile.remove(widgetId);
+      if (turnstileWidgetIdRef.current === widgetId) {
+        turnstileWidgetIdRef.current = null;
+      }
+      setTurnstileToken("");
+    };
+  }, [step, turnstileReady, turnstileSiteKey]);
 
   useEffect(() => {
     async function loadServices() {
@@ -442,6 +529,8 @@ export default function Home() {
   }
 
   async function confirmBooking() {
+    if (isSubmitting) return;
+
     if (!privacyAccepted) {
       window.alert("Prima di procedere, prendi visione dell'informativa Privacy.");
       return;
@@ -452,10 +541,10 @@ export default function Home() {
       !selectedStaff ||
       !selectedDate ||
       !selectedTime ||
-      !firstName ||
-      !lastName ||
-      !phone ||
-      !email
+      !firstName.trim() ||
+      !lastName.trim() ||
+      !phone.trim() ||
+      !email.trim()
     ) {
       window.alert("Controlla che tutti i dati siano compilati.");
       return;
@@ -470,29 +559,53 @@ export default function Home() {
       return;
     }
 
-    const { data, error } = await supabase.rpc("create_booking", {
-      p_first_name: firstName,
-      p_last_name: lastName,
-      p_phone: phone,
-      p_email: email,
-      p_service_name: selectedService,
-      p_staff_name: selectedStaff,
-      p_starts_at: startsAt.toISOString(),
-    });
+    setIsSubmitting(true);
 
-    if (error) {
-      console.error("Errore prenotazione:", error);
-      window.alert(
-        "Non è stato possibile registrare la prenotazione: " +
-        error.message
-      );
-      return;
+    try {
+      if (!turnstileToken) {
+        window.alert("Completa la verifica di sicurezza prima di confermare.");
+        return;
+      }
+
+      const response = await fetch("/api/bookings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          turnstileToken,
+          p_first_name: firstName.trim(),
+          p_last_name: lastName.trim(),
+          p_phone: phone.trim(),
+          p_email: email.trim(),
+          p_service_name: selectedService,
+          p_staff_name: selectedStaff,
+          p_starts_at: startsAt.toISOString(),
+        }),
+      });
+
+      const result = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        console.error("Errore prenotazione:", result);
+        setTurnstileToken("");
+        if (turnstileWidgetIdRef.current && window.turnstile) {
+          window.turnstile.reset(turnstileWidgetIdRef.current);
+        }
+        window.alert(
+          result.error || "Non è stato possibile registrare la prenotazione. Riprova."
+        );
+        return;
+      }
+
+      console.log("Prenotazione registrata:", result.bookingId);
+
+      setConfirmed(true);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (error) {
+      console.error("Errore imprevisto:", error);
+      window.alert("Si è verificato un errore. Riprova.");
+    } finally {
+      setIsSubmitting(false);
     }
-
-    console.log("Prenotazione registrata:", data);
-
-    setConfirmed(true);
-    window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   const stepTitles = [
@@ -930,6 +1043,18 @@ export default function Home() {
               </div>
             </div>
 
+            <div className="mt-5 rounded-xl border border-sky-100 bg-white p-4">
+              <p className="mb-3 text-sm font-medium text-slate-700">Verifica di sicurezza</p>
+              {turnstileSiteKey ? (
+                <div ref={turnstileContainerRef} />
+              ) : (
+                <p className="text-sm text-rose-600">Verifica di sicurezza non configurata.</p>
+              )}
+              {turnstileError && (
+                <p className="mt-2 text-sm text-rose-600">Verifica non riuscita. Ricarica la pagina e riprova.</p>
+              )}
+            </div>
+
             <div className="mt-5 rounded-xl border border-sky-100 bg-sky-50 p-4">
               <label className="flex items-start gap-3 text-sm text-slate-700">
                 <input
@@ -983,10 +1108,10 @@ export default function Home() {
             <button
               type="button"
               onClick={confirmBooking}
-              disabled={!privacyAccepted}
+              disabled={!privacyAccepted || isSubmitting || !turnstileToken}
               className="flex-1 rounded-xl bg-sky-800 px-5 py-4 text-sm font-medium text-white shadow-md shadow-sky-200 transition hover:bg-sky-900 disabled:cursor-not-allowed disabled:bg-sky-300 disabled:shadow-none"
             >
-              Conferma prenotazione
+              {isSubmitting ? "Invio in corso..." : "Conferma prenotazione"}
             </button>
           )}
         </div>
