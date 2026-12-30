@@ -853,6 +853,45 @@ async function saveNewAppointment() {
   setNewTime("");
 }
 
+
+async function sendAppointmentStatusEmail(
+  appointmentId: string,
+  status: "booked" | "cancelled"
+) {
+  try {
+    const { data: sessionData, error: sessionError } =
+      await supabase.auth.getSession();
+
+    const accessToken = sessionData.session?.access_token;
+
+    if (sessionError || !accessToken) {
+      throw new Error("Sessione amministratore non disponibile.");
+    }
+
+    const response = await fetch("/api/booking-status-email", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({
+        appointmentId,
+        status,
+      }),
+    });
+
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      throw new Error(result.error || "Invio email non riuscito.");
+    }
+
+    return true;
+  } catch (error) {
+    console.error("Errore notifica appuntamento:", error);
+    return false;
+  }
+}
+
 async function cancelAppointment() {
   if (!selectedAppointment) return;
 
@@ -865,24 +904,40 @@ async function cancelAppointment() {
   setAppointmentSaving(true);
   setAppointmentMessage("");
 
-  const { error } = await supabase
+  const appointmentId = selectedAppointment.id;
+
+  const { data, error } = await supabase
     .from("appointments")
     .update({ status: "cancelled" })
-    .eq("id", selectedAppointment.id)
-    .in("status", ["pending", "booked"]);
+    .eq("id", appointmentId)
+    .in("status", ["pending", "booked"])
+    .select("id")
+    .maybeSingle();
 
-  if (error) {
-    console.error("Errore annullamento:", error.message);
+  if (error || !data) {
+    console.error("Errore annullamento:", error?.message);
     setAppointmentMessage("Impossibile annullare la prenotazione.");
     setAppointmentSaving(false);
     return;
   }
+
+  const emailSent = await sendAppointmentStatusEmail(
+    appointmentId,
+    "cancelled"
+  );
 
   await loadAppointments();
 
   setSelectedAppointment(null);
   setEditingAppointment(false);
   setAppointmentSaving(false);
+
+  if (!emailSent) {
+    window.alert(
+      "Appuntamento annullato, ma non è stato possibile inviare l'email al cliente."
+    );
+  }
+
   setAppointmentMessage("");
 }
 
@@ -892,16 +947,29 @@ async function updateAppointmentStatus(newStatus: string) {
   setAppointmentSaving(true);
   setAppointmentMessage("");
 
-  const { error } = await supabase
+  const appointmentId = selectedAppointment.id;
+
+  const { data, error } = await supabase
     .from("appointments")
     .update({ status: newStatus })
-    .eq("id", selectedAppointment.id);
+    .eq("id", appointmentId)
+    .select("id")
+    .maybeSingle();
 
-  if (error) {
-    console.error("Errore modifica stato:", error.message);
+  if (error || !data) {
+    console.error("Errore modifica stato:", error?.message);
     setAppointmentMessage("Impossibile aggiornare lo stato.");
     setAppointmentSaving(false);
     return;
+  }
+
+  let emailSent = true;
+
+  if (newStatus === "booked") {
+    emailSent = await sendAppointmentStatusEmail(
+      appointmentId,
+      "booked"
+    );
   }
 
   await loadAppointments();
@@ -909,8 +977,17 @@ async function updateAppointmentStatus(newStatus: string) {
   setSelectedAppointment(null);
   setEditingAppointment(false);
   setAppointmentSaving(false);
+
+  if (!emailSent) {
+    window.alert(
+      "Appuntamento aggiornato, ma non è stato possibile inviare l'email al cliente."
+    );
+  }
+
   setAppointmentMessage("");
 }
+
+
 
 
 
