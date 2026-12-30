@@ -7,6 +7,10 @@ import { supabase } from "../../utils/supabase";
 export default function AdminPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [recoveryMode, setRecoveryMode] = useState(false);
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmNewPassword, setConfirmNewPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [checking, setChecking] = useState(true);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -182,6 +186,15 @@ const [editStaff, setEditStaff] = useState("");
 
   useEffect(() => {
     setCurrentMonth(new Date());
+
+    // Supabase reindirizza qui dopo il clic sul link di recupero.
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("reset") === "1") {
+      setRecoveryMode(true);
+      setChecking(false);
+      return;
+    }
+
     checkAdmin();
   }, []);
 
@@ -629,6 +642,66 @@ function getAppointmentsForDay(day: number) {
         absenceEnd > dayStart
       );
     });
+  }
+
+  async function sendPasswordReset() {
+    const normalizedEmail = email.trim();
+
+    if (!normalizedEmail) {
+      setMessage("Inserisci prima il tuo indirizzo email.");
+      return;
+    }
+
+    setLoading(true);
+    setMessage("");
+
+    const redirectTo = `${window.location.origin}/Admin?reset=1`;
+    const { error } = await supabase.auth.resetPasswordForEmail(
+      normalizedEmail,
+      { redirectTo }
+    );
+
+    if (error) {
+      setMessage("Non è stato possibile inviare l'email. Controlla l'indirizzo e riprova.");
+    } else {
+      setMessage("Se l'indirizzo è registrato, riceverai un'email con il link per reimpostare la password. Controlla anche la cartella spam.");
+    }
+
+    setLoading(false);
+  }
+
+  async function handlePasswordUpdate(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+
+    if (newPassword.length < 8) {
+      setMessage("La nuova password deve contenere almeno 8 caratteri.");
+      return;
+    }
+
+    if (newPassword !== confirmNewPassword) {
+      setMessage("Le due password non coincidono.");
+      return;
+    }
+
+    setLoading(true);
+    setMessage("");
+
+    const { error } = await supabase.auth.updateUser({ password: newPassword });
+
+    if (error) {
+      setMessage("Il link potrebbe essere scaduto o non valido. Richiedi una nuova email di recupero.");
+      setLoading(false);
+      return;
+    }
+
+    setPassword("");
+    setNewPassword("");
+    setConfirmNewPassword("");
+    setRecoveryMode(false);
+    window.history.replaceState({}, document.title, window.location.pathname);
+    setMessage("Password aggiornata correttamente. Ora puoi accedere con la nuova password.");
+    await supabase.auth.signOut();
+    setLoading(false);
   }
 
   async function handleLogin(
@@ -1344,6 +1417,57 @@ async function deleteCustomerPurchase(purchaseId: string) {
     return (
       <main className="grid min-h-screen place-items-center">
         Caricamento...
+      </main>
+    );
+  }
+
+  if (recoveryMode) {
+    return (
+      <main className="min-h-screen bg-white px-6 py-12 text-black">
+        <div className="mx-auto mt-12 max-w-md">
+          <h1 className="text-center text-3xl font-semibold">Ottica Sorcetti</h1>
+          <p className="mt-3 text-center text-sm text-neutral-500">
+            Reimposta la password dell'area amministratore
+          </p>
+
+          <form onSubmit={handlePasswordUpdate} className="mt-10 space-y-5">
+            <div>
+              <label className="mb-2 block text-sm">Nuova password</label>
+              <input
+                type="password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                minLength={8}
+                required
+                autoComplete="new-password"
+                className="w-full rounded-lg border border-neutral-300 p-3 outline-none focus:border-black"
+              />
+            </div>
+
+            <div>
+              <label className="mb-2 block text-sm">Conferma nuova password</label>
+              <input
+                type="password"
+                value={confirmNewPassword}
+                onChange={(e) => setConfirmNewPassword(e.target.value)}
+                minLength={8}
+                required
+                autoComplete="new-password"
+                className="w-full rounded-lg border border-neutral-300 p-3 outline-none focus:border-black"
+              />
+            </div>
+
+            {message && <p className="text-sm text-red-600">{message}</p>}
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full rounded-lg bg-black p-3 font-medium text-white disabled:opacity-50"
+            >
+              {loading ? "Aggiornamento..." : "Salva nuova password"}
+            </button>
+          </form>
+        </div>
       </main>
     );
   }
@@ -2851,13 +2975,25 @@ async function deleteCustomerPurchase(purchaseId: string) {
               Password
             </label>
 
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-              className="w-full rounded-lg border border-neutral-300 p-3 outline-none focus:border-black"
-            />
+            <div className="relative">
+              <input
+                type={showPassword ? "text" : "password"}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+                autoComplete="current-password"
+                className="w-full rounded-lg border border-neutral-300 p-3 pr-14 outline-none focus:border-black"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((visible) => !visible)}
+                aria-label={showPassword ? "Nascondi password" : "Mostra password"}
+                aria-pressed={showPassword}
+                className="absolute inset-y-0 right-0 px-4 text-sm text-neutral-600 hover:text-black"
+              >
+                {showPassword ? "Nascondi" : "Mostra"}
+              </button>
+            </div>
           </div>
 
           {message && (
@@ -2872,6 +3008,15 @@ async function deleteCustomerPurchase(purchaseId: string) {
             className="w-full rounded-lg bg-black p-3 font-medium text-white disabled:opacity-50"
           >
             {loading ? "Accesso in corso..." : "Accedi"}
+          </button>
+
+          <button
+            type="button"
+            onClick={sendPasswordReset}
+            disabled={loading}
+            className="w-full text-center text-sm text-neutral-600 underline underline-offset-4 hover:text-black disabled:opacity-50"
+          >
+            Password dimenticata?
           </button>
         </form>
       </div>
